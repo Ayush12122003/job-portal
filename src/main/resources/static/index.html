@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>HireHub | Job Portal</title>
+    <style>
+        :root{--ink:#1e1b4b;--muted:#64748b;--brand:#4f46e5;--pink:#db2777;--line:#e2e8f0}
+        *{box-sizing:border-box}
+        body{margin:0;font:16px/1.55 system-ui,sans-serif;color:var(--ink);background:#f5f6ff}
+        header{background:linear-gradient(120deg,#312e81,#4f46e5 55%,#db2777);color:#fff;padding:36px max(20px,calc(50% - 500px)) 64px}
+        .top{display:flex;justify-content:space-between;align-items:center}
+        .logo{font-size:1.4rem;font-weight:800}
+        h1{font-size:clamp(1.8rem,5vw,2.8rem);margin:24px 0 4px;line-height:1.15}
+        main{max-width:1040px;margin:-32px auto 40px;padding:0 20px}
+        h2{font-size:1.2rem;margin:32px 0 12px}
+        .panel,.card{background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 24px #312e8112;padding:20px}
+        #auth{max-width:420px;margin:auto;display:grid;gap:10px}
+        input,select,textarea{width:100%;font:inherit;padding:11px 14px;border:1px solid var(--line);border-radius:10px;background:#fff}
+        textarea{min-height:100px;margin:10px 0}
+        button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:10px 18px;background:var(--brand);color:#fff;cursor:pointer}
+        button:hover{filter:brightness(1.12)}
+        button.ghost{background:#eef2ff;color:var(--brand)}
+        button.danger{background:#fee2e2;color:#b91c1c}
+        :focus-visible{outline:3px solid #f59e0b}
+        .grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr))}
+        .card{display:flex;flex-direction:column;gap:8px;overflow-wrap:anywhere}
+        .card h3{margin:0;font-size:1.05rem}
+        .card p{margin:0;color:var(--muted)}
+        .actions{display:flex;gap:8px;margin-top:auto}
+        .pill{align-self:start;font-size:.75rem;font-weight:700;padding:3px 10px;border-radius:99px;background:#eef2ff;color:var(--brand)}
+        .SHORTLISTED{background:#dcfce7;color:#15803d}
+        .REJECTED{background:#fee2e2;color:#b91c1c}
+        .fields{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+        #stats b{display:block;font-size:2rem;color:var(--pink)}
+        #msg{position:fixed;right:16px;bottom:16px;left:16px;margin:auto;max-width:420px;background:var(--ink);color:#fff;padding:12px 18px;border-radius:12px;text-align:center}
+        #msg:empty,[hidden]{display:none!important}
+    </style>
+</head>
+<body>
+<header>
+    <div class="top"><span class="logo">HireHub</span><button id="out" class="ghost" onclick="location.reload()" hidden>Log out</button></div>
+    <h1>Find work that fits your skills</h1>
+    <div>Upload your resume, see matching jobs and track every application.</div>
+</header>
+<main>
+    <form id="auth" class="panel" onsubmit="event.preventDefault();auth('login')">
+        <input id="email" type="email" placeholder="Email" required>
+        <input id="password" type="password" placeholder="Password (8+ characters)" required>
+        <select id="role" aria-label="Role for new accounts"><option value="CANDIDATE">I’m looking for a job</option><option value="EMPLOYER">I’m hiring</option></select>
+        <button>Log in</button>
+        <button type="button" class="ghost" onclick="if(this.form.reportValidity())auth('register')">Create account</button>
+    </form>
+
+    <div id="app" hidden>
+        <section id="admin" hidden>
+            <div id="stats" class="grid"></div>
+            <h2>Users</h2><div id="users" class="grid"></div>
+            <h2>All applications</h2><div id="allapps" class="grid"></div>
+        </section>
+        <section id="cand" hidden>
+            <div class="panel"><h2 style="margin-top:0">Your resume (PDF)</h2><input id="file" type="file" accept=".pdf"> <button onclick="upload()">Upload resume</button></div>
+            <h2>Recommended for you</h2><div id="matches" class="grid"></div>
+            <h2>My applications</h2><div id="mine" class="grid"></div>
+        </section>
+        <section id="emp" hidden>
+            <form class="panel" onsubmit="event.preventDefault();post(this)">
+                <h2 style="margin-top:0">Post a job</h2>
+                <div class="fields"><input id="title" placeholder="Job title" required><input id="company" placeholder="Company"><input id="location" placeholder="Location"></div>
+                <textarea id="description" placeholder="Description and required skills" maxlength="4000"></textarea>
+                <button>Post job</button>
+            </form>
+            <h2>Applications received</h2><div id="received" class="grid"></div>
+        </section>
+        <h2>All jobs</h2>
+        <input id="search" type="search" placeholder="Search by title, company, location or skill" oninput="showJobs()">
+        <div id="jobs" class="grid" style="margin-top:14px"></div>
+    </div>
+</main>
+<p id="msg" role="status"></p>
+
+<script>
+    const $=id=>document.getElementById(id);
+    let token,role,allJobs=[],timer;
+
+    function toast(text){$('msg').textContent=text;clearTimeout(timer);timer=setTimeout(()=>$('msg').textContent='',4000)}
+
+    async function api(path,opt={}){
+      opt.headers={...opt.headers,...(token&&{Authorization:'Bearer '+token})};
+      const r=await fetch('/api'+path,opt),t=await r.text(),d=t?JSON.parse(t):null;
+      if(!r.ok){toast(d?.message||'Request failed ('+r.status+')');throw new Error()}
+      return d;
+    }
+    const send=(path,body)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+
+    async function auth(kind){
+      const d=await send('/auth/'+kind,{email:$('email').value,password:$('password').value,role:$('role').value});
+      token=d.token;role=d.role;
+      $('auth').hidden=true;$('app').hidden=false;$('out').hidden=false;
+      $('cand').hidden=role!=='CANDIDATE';$('emp').hidden=role!=='EMPLOYER';$('admin').hidden=role!=='ADMIN';
+      load();
+    }
+
+    function el(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}
+
+    function list(id,items,view){
+      $(id).replaceChildren(...items.map(x=>{
+        const {title,text,pill,buttons=[]}=view(x),card=el('div','','card');
+        if(pill)card.append(el('span',pill,'pill '+pill));
+        card.append(el('h3',title));
+        if(text)card.append(el('p',text));
+        const row=el('div','','actions');
+        for(const [label,fn,cls] of buttons){
+          const b=el('button',label,cls);
+          b.onclick=async()=>{await fn();toast(label+': done');load()};
+          row.append(b);
+        }
+        card.append(row);
+        return card;
+      }));
+      if(!items.length)$(id).replaceChildren(el('p','Nothing here yet.'));
+    }
+
+    function jobView(j){
+      const buttons=[];
+      if(role==='CANDIDATE')buttons.push(['Apply',()=>api('/candidate/apply/'+j.id,{method:'POST'})]);
+      if(role==='ADMIN')buttons.push(['Delete',async()=>{if(!confirm('Delete this job?'))throw new Error();await api('/admin/jobs/'+j.id,{method:'DELETE'})},'danger']);
+      return {title:j.title,pill:j.location,text:[j.company,j.description].filter(Boolean).join(' · '),buttons};
+    }
+    const appView=a=>({title:a.job,text:a.email,pill:a.status});
+    function receivedView(a){
+      const mark=s=>()=>api(`/employer/applications/${a.id}?status=${s}`,{method:'PUT'});
+      return {...appView(a),buttons:[['Shortlist',mark('SHORTLISTED')],['Reject',mark('REJECTED'),'danger']]};
+    }
+    function showJobs(){
+      const q=$('search').value.toLowerCase();
+      list('jobs',allJobs.filter(j=>[j.title,j.company,j.location,j.description].join(' ').toLowerCase().includes(q)),jobView);
+    }
+
+    async function load(){
+      allJobs=await api('/jobs');showJobs();
+      if(role==='CANDIDATE'){
+        list('matches',await api('/candidate/matches'),jobView);
+        list('mine',await api('/candidate/applications'),appView);
+      }
+      if(role==='EMPLOYER')list('received',await api('/employer/applications'),receivedView);
+      if(role==='ADMIN'){
+        const o=await api('/admin/overview');
+        $('stats').replaceChildren(...[['Users',o.users.length],['Jobs',allJobs.length],['Applications',o.applications.length]].map(([label,n])=>{
+          const c=el('div',label,'card');c.prepend(el('b',n));return c;
+        }));
+        list('users',o.users,u=>({title:u.email,pill:u.role,text:u.role==='CANDIDATE'?(u.resumeUploaded?'Resume uploaded':'No resume yet'):''}));
+        list('allapps',o.applications,appView);
+      }
+    }
+
+    async function upload(){
+      if(!$('file').files[0])return toast('Choose a PDF first');
+      const f=new FormData();f.append('file',$('file').files[0]);
+      await api('/candidate/resume',{method:'POST',body:f});
+      toast('Resume uploaded');load();
+    }
+    async function post(form){
+      await send('/employer/jobs',{title:$('title').value,company:$('company').value,location:$('location').value,description:$('description').value});
+      form.reset();toast('Job posted');load();
+    }
+</script>
+</body>
+</html>
